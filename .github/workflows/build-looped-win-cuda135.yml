@@ -66,6 +66,8 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build -G "Ninja Multi-Config" ^
             -DCMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake ^
+            -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang.exe" ^
+            -DCMAKE_CXX_COMPILER="C:/Program Files/LLVM/bin/clang++.exe" ^
             -DBUILD_SHARED_LIBS=ON ^
             -DLLAMA_BUILD_BORINGSSL=ON ^
             -DLLAMA_BUILD_TESTS=OFF ^
@@ -111,6 +113,8 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build-tests -G "Ninja Multi-Config" ^
             -DCMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake ^
+            -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang.exe" ^
+            -DCMAKE_CXX_COMPILER="C:/Program Files/LLVM/bin/clang++.exe" ^
             -DBUILD_SHARED_LIBS=OFF ^
             -DLLAMA_BUILD_TESTS=ON ^
             -DGGML_NATIVE=OFF ^

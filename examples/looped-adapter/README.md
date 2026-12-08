@@ -30,7 +30,7 @@ LoRA tensor names append .lora_a or .lora_b to the complete model tensor name, s
 
 ## Run
 
-Download the llama-looped-win-cuda-13.5-x64 artifact from build-looped-win-cuda135 on the qwen4-looped-v21 branch. Use all DLLs from the same build. The added model-parameter field changes the C ABI, so mixing an existing llama.dll with these executables is unsupported.
+Download the llama-looped-win-cuda-13.5-x64 artifact from build-looped-win-cuda135 on the qwen4-looped-v21 branch. The CUDA backend is compiled for sm_89 (RTX 4050). Use all DLLs from the same build. The added model-parameter field changes the C ABI, so mixing an existing llama.dll with these executables is unsupported.
 
 Keep the existing server arguments and append only:
 

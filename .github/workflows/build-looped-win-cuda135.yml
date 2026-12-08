@@ -95,6 +95,7 @@ jobs:
           cmake -S . -B build-cuda -G "Ninja Multi-Config" ^
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
             -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
+            -DCMAKE_CUDA_ARCHITECTURES=89-real ^
             -DBUILD_SHARED_LIBS=ON ^
             -DLLAMA_BUILD_TESTS=OFF ^
             -DGGML_NATIVE=OFF ^
@@ -184,7 +185,7 @@ jobs:
             "$hash  $($_.Name)"
           }
           $manifest | Set-Content (Join-Path $dst 'SHA256SUMS.txt') -Encoding utf8
-          @("commit=$env:GITHUB_SHA", 'clang=22.1.8', 'cuda=13.5', 'architecture=x64') | Set-Content (Join-Path $dst 'BUILD-INFO.txt') -Encoding utf8
+          @("commit=$env:GITHUB_SHA", 'clang=22.1.8', 'cuda=13.5', 'cuda_arch=89-real', 'architecture=x64') | Set-Content (Join-Path $dst 'BUILD-INFO.txt') -Encoding utf8
           $archive = Join-Path $env:GITHUB_WORKSPACE "$env:PACKAGE_NAME.zip"
           7z a -tzip $archive "$dst/*"
           if ($LASTEXITCODE -ne 0) { throw "Packaging failed: $LASTEXITCODE" }

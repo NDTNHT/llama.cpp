@@ -2985,6 +2985,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         // we define this arg on both COMMON and EXPORT_LORA, so when showing help message of export-lora, it will be categorized as "example-specific" arg
     ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA}));
     add_opt(common_arg(
+        {"--looped-adapter"}, "FNAME",
+        "path to LoopedAdapterV2.1 adapter GGUF (enables the loop graph for qwen4exp)",
+        [](common_params & params, const std::string & value) {
+            params.looped_adapter_path = value;
+        }
+    ));
+    add_opt(common_arg(
         {"--control-vector"}, "FNAME",
         "add a control vector\nnote: use comma-separated values to add multiple control vectors",
         [](common_params & params, const std::string & value) {

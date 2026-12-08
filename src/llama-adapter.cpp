@@ -1,12 +1,15 @@
 #include "llama-adapter.h"
 
 #include "llama-impl.h"
+#include "ggml-backend-impl.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 
 #include <map>
 #include <cassert>
 #include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -291,6 +294,11 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
             // TODO: add support for norm vector
             // for now, we don't really care because most adapters still work fine without it
             continue;
+        } else if (name.rfind("looped_adapter.", 0) == 0) {
+            // LoopedAdapterV2.1 adapter file: the model-owned workspace tensors
+            // (LoopedAdapterV2 + HCCrossPassMixer) share this one GGUF. They are
+            // loaded by llama_model_qwen4exp_loop::load_arch_tensors, not here.
+            continue;
         } else {
             throw std::runtime_error("LoRA tensor '" + name + "' has unexpected suffix");
         }
@@ -340,7 +348,29 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
             throw std::runtime_error("LoRA tensor '" + name + "' targets a prism.hadamard latent lookup table, which is not supported");
         }
 
-        auto * buft = ggml_backend_buffer_get_type(model_tensor->buffer);
+        ggml_backend_buffer_type_t buft = nullptr;
+        if (name.rfind("blk.", 0) == 0) {
+            const size_t end = name.find('.', 4);
+            if (end != std::string::npos) {
+                const std::string layer_text = name.substr(4, end - 4);
+                char * parsed_end = nullptr;
+                const long il = std::strtol(layer_text.c_str(), &parsed_end, 10);
+                if (parsed_end != nullptr && *parsed_end == '\0' && il >= 0 && il < (long) model.hparams.n_layer_all) {
+                    buft = model.select_buft((int) il);
+                }
+            }
+        }
+        if (buft == nullptr && model_tensor->buffer != nullptr && !ggml_backend_buffer_is_meta(model_tensor->buffer)) {
+            buft = ggml_backend_buffer_get_type(model_tensor->buffer);
+        }
+        if (buft == nullptr || ggml_backend_buft_is_meta(buft)) {
+            auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+            if (!cpu_dev) {
+                throw std::runtime_error(format("%s: no CPU backend found", __func__));
+            }
+            buft = ggml_backend_dev_buffer_type(cpu_dev);
+            LLAMA_LOG_DEBUG("%s: model tensor '%s' has no usable buffer; using CPU buft for LoRA\n", __func__, name.c_str());
+        }
 
         // do not load loras to extra buffer types (i.e. bufts for repacking) -> use the CPU in that case
         for (auto & ex : buft_extra) {

@@ -2964,6 +2964,7 @@ struct llama_model_qwen3next : public llama_model_base {
         std::pair<ggml_tensor *, ggml_tensor *> build_qkvz(
                     ggml_tensor * input,
                             int   il);
+
     };
 
     struct graph_mtp : public llm_graph_context {
@@ -3147,6 +3148,14 @@ struct llama_model_qwen4exp : public llama_model_base {
     void load_arch_tensors(llama_model_loader & ml) override;
     uint32_t graph_nodes_per_tensor() const override { return 32; }
 
+    // the layers the model file stores weights for; the loop graph appends virtual
+    // cache slots after them, so the loader must not read those names from the file
+    virtual int n_layer_phys() const { return hparams.n_layer(); }
+
+    // true for the cache slots the file has no weights for (the loop graph reuses
+    // the physical weights through layers[il] = layers[layer_phys(il)])
+    virtual bool is_virtual_layer(int il) const { (void) il; return false; }
+
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
     protected:
@@ -3176,6 +3185,20 @@ struct llama_model_qwen4exp : public llama_model_base {
                     ggml_tensor * inject,
                             int   il);
 
+        // the per-layer body: PLE -> HC mix -> attention -> HC combine -> HC mix FFN -> FFN -> HC combine -> cvec
+        // extracted so the loop graph can reuse it across passes. inp_out_ids is
+        // needed for the last layer's crop, which has to stay after the attention
+        // so the full position vector is used for it.
+        ggml_tensor * build_layer_body(
+                ggml_tensor * res_hc,
+                int   il,
+                llm_graph_input_rs * inp_recr,
+                llm_graph_input_attn_kv * inp_attn,
+                const llama_memory_hybrid_idx_context * mctx_hyb,
+                llm_graph_input_kpool * inp_kpool,
+                ggml_tensor * inp_pos,
+                ggml_tensor * ple_emb,
+                ggml_tensor * inp_out_ids = nullptr);
         ggml_tensor * build_layer_attn(
               llm_graph_input_attn_kv * inp_attn,
   const llama_memory_hybrid_idx_context * mctx_hyb,
@@ -3251,6 +3274,73 @@ struct llama_model_qwen4exp : public llama_model_base {
     // MTP draft head: one QSA block after the trunk, fed by the trunk's hc-wide residual
     struct graph_mtp : public graph {
         graph_mtp(const llm_graph_params & params);
+    };
+
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+};
+
+// qwen4exp with Anchor-Identity LoopedAdapterV2.1 (phase_b): core layers L16..L27
+// run twice with a separate cache per pass; the looped adapter GGUF holds
+// LoopedAdapterV2 + HCCrossPassMixer + Core/Router LoRA weights.
+struct llama_model_qwen4exp_loop : public llama_model_qwen4exp {
+    llama_model_qwen4exp_loop(const struct llama_model_params & params) : llama_model_qwen4exp(params) {}
+
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+    void post_arch_tensors(llama_model_loader & ml) override;
+    ~llama_model_qwen4exp_loop() override;
+
+    int  n_layer_phys() const override { return n_phys; }
+    bool is_virtual_layer(int il) const override { return il >= n_phys + n_mtp; }
+    int  layer_phys(int il) const;
+
+    int      n_phys     = 0;
+    int      n_mtp      = 0;
+    uint32_t core_start = 0;
+    uint32_t core_end   = 0;
+    uint32_t n_passes   = 0;
+
+    // LoopedAdapterV2.1 workspace (pass 0 -> pass 1 transition)
+    struct loop_adapter {
+        ggml_tensor * norm_curr_w  = nullptr; // [hc, n_embd] grouped per-stream RMSNorm weights
+        ggml_tensor * norm_anchor_w = nullptr;
+        ggml_tensor * down_curr    = nullptr; // [flat, rank]
+        ggml_tensor * down_anchor  = nullptr;
+        ggml_tensor * up_proj      = nullptr; // [rank, flat]
+        ggml_tensor * g_state      = nullptr; // [n_passes, hc, 1]
+        ggml_tensor * g_mix        = nullptr;
+    };
+
+    // HCCrossPassMixer at the core QSA layers
+    struct hc_cross_pass_mixer {
+        ggml_tensor * norm_curr_w = nullptr;
+        ggml_tensor * norm_prev_w = nullptr;
+        ggml_tensor * down_curr   = nullptr;
+        ggml_tensor * down_prev   = nullptr;
+        ggml_tensor * up_proj     = nullptr;
+        ggml_tensor * gamma       = nullptr; // [hc, 1]
+    };
+
+    loop_adapter adapter;
+    std::vector<hc_cross_pass_mixer> mixers; // indexed by physical layer - core_start
+
+    // the device context + backend buffer holding the adapter tensors and the
+    // 1e-6 graph constant; they are op sources, so they need a backend buffer
+    ggml_context          * adapter_ctx = nullptr;
+    ggml_backend_buffer_t   adapter_buf = nullptr;
+    ggml_tensor           * adapter_eps = nullptr; // [1] F32, 1e-6f
+
+    struct graph : public llama_model_qwen4exp::graph {
+        graph(const llm_graph_params & params);
+
+        // HCCrossPassMixer: zero-init cross-pass mixer at core QSA layers
+        ggml_tensor * build_hc_cross_pass_mixer(
+                ggml_tensor * h_curr, ggml_tensor * h_prev, int il);
+
+        // LoopedAdapterV2 transition (pass 0 -> pass 1)
+        ggml_tensor * build_loop_adapter_transition(
+                ggml_tensor * h_pre, ggml_tensor * h_curr, int pass_idx);
+
     };
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;

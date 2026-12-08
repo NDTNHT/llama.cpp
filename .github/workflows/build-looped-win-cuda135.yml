@@ -161,9 +161,18 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if ($LASTEXITCODE -ne 0 -or -not $vsRoot) { throw 'Cannot find the Visual C++ runtime' }
-          $redist = Get-ChildItem (Join-Path $vsRoot 'VC/Redist/MSVC') -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          if (-not $redist) { throw 'Visual C++ redistributable directory is absent' }
-          Copy-Item (Join-Path $redist.FullName 'x64/Microsoft.VC*.CRT/*.dll') -Destination $dst -Force
+          $redistRoot = Join-Path $vsRoot 'VC/Redist/MSVC'
+          $crtFiles = @(Get-ChildItem -Path $redistRoot -Filter 'msvcp140.dll' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+          if ($crtFiles.Count -eq 0) {
+            $crtFiles = @(Get-ChildItem -Path "$env:SystemRoot/System32" -Filter 'msvcp140.dll' -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          }
+          if ($crtFiles.Count -eq 0) { throw 'Visual C++ runtime DLLs were not found' }
+          foreach ($name in @('msvcp140.dll', 'vcruntime140.dll')) {
+            $crt = Get-ChildItem -Path $crtFiles[0].DirectoryName -Filter $name -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $crt) { $crt = Get-Item (Join-Path "$env:SystemRoot/System32" $name) -ErrorAction SilentlyContinue }
+            if (-not $crt) { throw "Visual C++ runtime DLL was not found: $name" }
+            Copy-Item $crt.FullName -Destination $dst -Force
+          }
           foreach ($pattern in @('llama-server.exe', 'llama-completion.exe', 'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu-*.dll', 'ggml-cuda.dll', 'libomp.dll', 'cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll', 'msvcp140.dll', 'vcruntime140.dll')) {
             if (@(Get-ChildItem -Path (Join-Path $dst $pattern) -File).Count -eq 0) { throw "Package is missing $pattern" }
           }

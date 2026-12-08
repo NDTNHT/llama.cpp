@@ -64,6 +64,7 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
           if errorlevel 1 exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
           cmake -S . -B build -G "Ninja Multi-Config" ^
             -DCMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake ^
             -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang.exe" ^
@@ -90,6 +91,7 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
           if errorlevel 1 exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
           cmake -S . -B build-cuda -G "Ninja Multi-Config" ^
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
             -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
@@ -111,6 +113,7 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
           if errorlevel 1 exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
           cmake -S . -B build-tests -G "Ninja Multi-Config" ^
             -DCMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake ^
             -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang.exe" ^

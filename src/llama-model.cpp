@@ -383,6 +383,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_clover_moe(params);
         case LLM_ARCH_QWEN4EXP:
             return new llama_model_qwen4exp(params);
+        case LLM_ARCH_QWEN4EXP_LOOP:
+            return new llama_model_qwen4exp_loop(params);
         case LLM_ARCH_MISTRAL3:
             return new llama_model_mistral3(params);
         case LLM_ARCH_EAGLE3:
@@ -434,6 +436,11 @@ llama_model * llama_model_create(llama_model_loader & ml, const llama_model_para
     llm_arch arch = ml.get_arch();
     if (arch == LLM_ARCH_UNKNOWN) {
         throw std::runtime_error("unknown model architecture: '" + ml.get_arch_name() + "'");
+    }
+
+    // when the looped adapter is requested, switch qwen4exp to the loop variant
+    if (params.looped_adapter_path != nullptr && arch == LLM_ARCH_QWEN4EXP) {
+        arch = LLM_ARCH_QWEN4EXP_LOOP;
     }
 
     return llama_model_create(arch, params);
@@ -767,7 +774,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
         // TODO: deduplicate condition [TAG_SPLIT_QGATE_QWEN]
         // zonos3 has the qwen35 GDN layout, its attention layers have no fused qkv
         if (ud->model->arch == LLM_ARCH_QWEN3NEXT || ud->model->arch == LLM_ARCH_QWEN35 || ud->model->arch == LLM_ARCH_QWEN35MOE || ud->model->arch == LLM_ARCH_CLEF || ud->model->arch == LLM_ARCH_CLOVER_MOE ||
-                ud->model->arch == LLM_ARCH_QWEN4EXP || ud->model->arch == LLM_ARCH_ZONOS3) {
+                ud->model->arch == LLM_ARCH_QWEN4EXP || ud->model->arch == LLM_ARCH_QWEN4EXP_LOOP || ud->model->arch == LLM_ARCH_ZONOS3) {
 
             // fused full attention layers with Q gate tensors that need n_embd doubled:
             if (!hparams.is_recr(il) && (std::regex_match(tensor_name, pattern_qkv_weight) || std::regex_match(tensor_name, pattern_qkv_bias))) {
@@ -1001,7 +1008,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
                 // some models have Q gate tensors, for those cases the granularity needs to be doubled:
                 // TODO: deduplicate condition [TAG_SPLIT_QGATE_QWEN]
                 if (ud->model->arch == LLM_ARCH_QWEN3NEXT || ud->model->arch == LLM_ARCH_QWEN35 || ud->model->arch == LLM_ARCH_QWEN35MOE || ud->model->arch == LLM_ARCH_CLEF || ud->model->arch == LLM_ARCH_CLOVER_MOE ||
-                        ud->model->arch == LLM_ARCH_QWEN4EXP) {
+                        ud->model->arch == LLM_ARCH_QWEN4EXP || ud->model->arch == LLM_ARCH_QWEN4EXP_LOOP) {
                     return {std::lcm(2*n_embd_q, blck_size_perf)};
                 }
                 return {granularity_q};
@@ -1035,7 +1042,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
                 // fused full attention layers need Q gate tensors handled like above:
                 // TODO: deduplicate condition [TAG_SPLIT_QGATE_QWEN]
                 if (ud->model->arch == LLM_ARCH_QWEN3NEXT || ud->model->arch == LLM_ARCH_QWEN35 || ud->model->arch == LLM_ARCH_QWEN35MOE || ud->model->arch == LLM_ARCH_CLEF || ud->model->arch == LLM_ARCH_CLOVER_MOE ||
-                        ud->model->arch == LLM_ARCH_QWEN4EXP) {
+                        ud->model->arch == LLM_ARCH_QWEN4EXP || ud->model->arch == LLM_ARCH_QWEN4EXP_LOOP) {
                     return {std::lcm(2*n_embd_q, blck_size_perf), granularity_kv};
                 }
                 if (segments.size() == 3) {
@@ -1863,6 +1870,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     const auto & tensor_split = params.tensor_split;
 
     const int n_layer_all = hparams.n_layer_all;
+    const auto * loop_model = arch == LLM_ARCH_QWEN4EXP_LOOP ? static_cast<const llama_model_qwen4exp_loop *>(this) : nullptr;
+    const int n_layer_weight = loop_model ? loop_model->n_phys + loop_model->n_mtp : n_layer_all;
     const int n_gpu_layers = this->n_gpu_layers();
 
     const bool use_mmap_buffer = true;
@@ -1946,10 +1955,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         splits[i] = split_sum != 0.0f ? splits[i] / split_sum : float(i + 1) / n_devices();
     }
 
-    const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
-    const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
+    const int i_gpu_start = std::max(n_layer_weight + 1 - n_gpu_layers, 0);
+    const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_weight + 1);
     auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
-        const bool is_swa = il < n_layer_all && hparams.is_swa(il);
+        const bool is_swa = il < n_layer_weight && hparams.is_swa(il);
         if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
             LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(cpu_dev), is_swa);
             return {cpu_dev, &pimpl->cpu_buft_list};
@@ -1967,11 +1976,13 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // assign the repeating layers to the devices according to the splits
     pimpl->dev_layer.resize(n_layer_all);
     for (int il = 0; il < n_layer_all; ++il) {
-        pimpl->dev_layer[il] = get_layer_buft_list(il);
+        const int phys = loop_model && loop_model->is_virtual_layer(il) ? loop_model->layer_phys(il) : il;
+        pimpl->dev_layer[il] = get_layer_buft_list(phys);
     }
 
-    // assign the output layer
-    pimpl->dev_output = get_layer_buft_list(n_layer_all);
+    // assign the output layer after the physical trunk and MTP block; virtual slots have no weights
+    const int output_layer = loop_model ? loop_model->n_phys + loop_model->n_mtp : n_layer_all;
+    pimpl->dev_output = get_layer_buft_list(output_layer);
 
     const auto TENSOR_NOT_REQUIRED = llama_model_loader::TENSOR_NOT_REQUIRED;
 
@@ -3448,7 +3459,8 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     // only the sparse-attention architectures use llama_memory_hybrid_idx
                     // a null filter_idx means the GGUF has no indexer tensors
                     llama_memory_hybrid::layer_filter_cb filter_idx  = nullptr;
-                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31);
+                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_QWEN4EXP_LOOP || arch == LLM_ARCH_KIMI_K31);
+                    const auto * loop_model = arch == LLM_ARCH_QWEN4EXP_LOOP ? static_cast<const llama_model_qwen4exp_loop *>(this) : nullptr;
                     if (arch == LLM_ARCH_KIMI_K31) {
                         // DSA layers keep a K-only MLA cache plus a per-token indexer key cache,
                         // the KDA layers stay recurrent
@@ -3471,28 +3483,38 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         filter_recr = [&](uint32_t il) {
                             return hparams.is_recr(il) && hparams.n_ff(il) == 0;
                         };
-                    } else if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_CLOVER_MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_MINIMAX_01 ||
+                    } else if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_CLOVER_MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_QWEN4EXP_LOOP || arch == LLM_ARCH_MINIMAX_01 ||
                                arch == LLM_ARCH_ZONOS3) {
-                        filter_attn = [&](uint32_t il) {
-                            return il < hparams.n_layer() && !hparams.is_recr(il);
+                        const bool looped_qwen4exp = loop_model != nullptr;
+                        auto is_trunk_or_loop_slot = [&, loop_model](uint32_t il) {
+                            return il < hparams.n_layer() || (loop_model && loop_model->is_virtual_layer(il));
                         };
-                        filter_recr = [&](uint32_t il) {
-                            return il < hparams.n_layer() && hparams.is_recr(il);
+                        filter_attn = [&, is_trunk_or_loop_slot](uint32_t il) {
+                            return is_trunk_or_loop_slot(il) && !hparams.is_recr(il);
+                        };
+                        filter_recr = [&, is_trunk_or_loop_slot](uint32_t il) {
+                            return is_trunk_or_loop_slot(il) && hparams.is_recr(il);
                         };
 
-                        if (arch == LLM_ARCH_QWEN4EXP && hparams.indexer_head_size > 0) {
+                        if ((arch == LLM_ARCH_QWEN4EXP || looped_qwen4exp) && hparams.indexer_head_size > 0) {
                             // QSA runs on the dense-attention layers only
-                            filter_idx = [&](uint32_t il) {
-                                return il < hparams.n_layer() && !hparams.is_recr(il);
+                            filter_idx = [&, is_trunk_or_loop_slot](uint32_t il) {
+                                return is_trunk_or_loop_slot(il) && !hparams.is_recr(il);
                             };
                         }
 
                         // the MTP draft context holds the MTP block alone: its attention and indexer, no recurrent layer
                         if (arch == LLM_ARCH_QWEN4EXP && params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
-                            filter_attn = [&](uint32_t il) { return il >= hparams.n_layer(); };
-                            filter_recr = [&](uint32_t)    { return false; };
+                            filter_attn = [this](uint32_t il) { return il >= hparams.n_layer(); };
+                            filter_recr = [](uint32_t) { return false; };
                             if (filter_idx) {
-                                filter_idx = [&](uint32_t il) { return il >= hparams.n_layer(); };
+                                filter_idx = [this](uint32_t il) { return il >= hparams.n_layer(); };
+                            }
+                        } else if (looped_qwen4exp && params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+                            filter_attn = [this, loop_model](uint32_t il) { return il >= hparams.n_layer() && !loop_model->is_virtual_layer(il); };
+                            filter_recr = [](uint32_t) { return false; };
+                            if (filter_idx) {
+                                filter_idx = [this, loop_model](uint32_t il) { return il >= hparams.n_layer() && !loop_model->is_virtual_layer(il); };
                             }
                         }
                     }
@@ -3714,6 +3736,7 @@ llama_model_params llama_model_default_params() {
         /*.no_host                     =*/ false,
         /*.no_alloc                    =*/ false,
         /*.load_mtp                    =*/ false,
+        /*.looped_adapter_path         =*/ nullptr,
     };
 
     return result;
@@ -4015,6 +4038,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_CLEF:
         case LLM_ARCH_CLEF_OMNI:
         case LLM_ARCH_QWEN4EXP:
+        case LLM_ARCH_QWEN4EXP_LOOP:
         case LLM_ARCH_QWEN3TTS:
             return LLAMA_ROPE_TYPE_IMROPE;
 

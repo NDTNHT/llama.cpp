@@ -360,7 +360,7 @@ bool llama_hparams::has_rope(uint32_t il) const {
 }
 
 uint32_t llama_hparams::n_layer() const {
-    return n_layer_all - n_layer_nextn;
+    return n_layer_all - n_layer_nextn - n_layer_virtual;
 }
 
 bool llama_hparams::use_mrope() const {

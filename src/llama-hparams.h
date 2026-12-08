@@ -72,6 +72,7 @@ struct llama_hparams {
     uint32_t n_embd;
     uint32_t n_layer_all;
     uint32_t n_layer_nextn = 0;
+    uint32_t n_layer_virtual = 0; // appended cache slots without model weights
     uint32_t n_layer_decision = 0; // trailing blocks that form the decision head
 
     // granite-switch: index of the single-head "router" KV layer that encodes
@@ -559,7 +560,7 @@ struct llama_hparams {
 
     bool has_rope(uint32_t il) const;
 
-    // number of effective layers (excludes nextn layers)
+    // number of layers with model weights, excluding nextn and virtual cache slots
     uint32_t n_layer() const;
 
     // note that this function uses different SWA parameters from those in the hparams

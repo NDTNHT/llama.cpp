@@ -1334,6 +1334,18 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         params.n_batch  = params.n_ubatch;
     }
 
+    // if a looped adapter is specified, also register it as a LoRA adapter
+    // (the GGUF contains both LoRA tensors and adapter-specific tensors)
+    if (!params.looped_adapter_path.empty()) {
+        bool already = false;
+        for (const auto & la : params.lora_adapters) {
+            if (la.path == params.looped_adapter_path) { already = true; break; }
+        }
+        if (!already) {
+            params.lora_adapters.push_back({ params.looped_adapter_path, 1.0, "", "", nullptr });
+        }
+    }
+
     // load and optionally apply lora adapters
     for (auto & la : params.lora_adapters) {
         llama_adapter_lora_ptr lora;
@@ -1725,6 +1737,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.progress_callback_user_data = params.load_progress_callback_user_data;
     mparams.no_alloc                    = params.no_alloc;
     mparams.load_mtp                    = params.load_mtp || std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+    mparams.looped_adapter_path          = params.looped_adapter_path.empty() ? nullptr : params.looped_adapter_path.c_str();
 
     return mparams;
 }

@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(__linux__)
@@ -739,6 +740,7 @@ struct llama_moe_cache::impl {
         std::vector<llama_moe_cache_scales> scale_banks;
         size_t n_scalar = 0; // per-tensor scales of all layers
         size_t host_bytes = 0;
+        std::unordered_set<const ggml_tensor *> counted_experts;
         int32_t n_slots = 0;
         moe_cache_lru lru;
     };
@@ -865,6 +867,9 @@ struct llama_moe_cache::impl {
             it->layers.push_back(il);
             it->n_scalar += n_scalar;
             for (size_t ip = 0; ip < experts.size(); ++ip) {
+                if (!it->counted_experts.insert(experts[ip]).second) {
+                    continue;
+                }
                 const size_t bytes = ggml_nbytes(experts[ip]) + (scale_rows[ip][0] + scale_rows[ip][1])*experts[ip]->ne[2]*sizeof(float);
                 it->host_bytes         += bytes;
                 devices[id].host_bytes += bytes;

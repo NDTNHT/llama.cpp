@@ -198,7 +198,7 @@ llama_context::llama_context(
 
     // delta-net rollback keeps one state and the inputs of the last ubatch; the gdn op replays the kept tokens before the new ones
     cparams.rs_replay = cparams.n_rs_seq > 0 && (
-            model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP ||
+            model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN4EXP_LOOP ||
             model.arch == LLM_ARCH_CLOVER_MOE ||
             // KDA
             model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
@@ -3232,6 +3232,12 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
     if (ggml_backend_sched_get_n_copies(lctx->sched.get()) > 1) {
         return false;
     }
+    // Later loop passes can select different experts from the same device copy.
+    // TODO: copy only the experts needed by each pass (see #32807 and #32809).
+    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP ||
+        lctx->model.arch == LLM_ARCH_QWEN4EXP_LOOP) {
+        return false;
+    }
 
     const ggml_tensor * ids = node->src[2];
     if (ggml_nelements(ids) == 0) {
@@ -4576,6 +4582,7 @@ llama_context * llama_init_from_model(
             model->arch == LLM_ARCH_HY_V4 ||
             model->arch == LLM_ARCH_MINIMAX_M3 ||
             model->arch == LLM_ARCH_QWEN4EXP ||
+            model->arch == LLM_ARCH_QWEN4EXP_LOOP ||
             model->arch == LLM_ARCH_DFLASH)) {
         LLAMA_LOG_ERROR("%s: FP8 cache is not supported for architecture '%s'\n", __func__, llm_arch_name(model->arch));
         return nullptr;

@@ -1,7 +1,7 @@
 #include "llama-adapter.h"
 
 #include "llama-impl.h"
-#include "ggml-backend-impl.h"
+#include "../ggml/src/ggml-backend-impl.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 

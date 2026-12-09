@@ -3330,6 +3330,11 @@ struct llama_model_qwen4exp_loop : public llama_model_qwen4exp {
     ggml_backend_buffer_t   adapter_buf = nullptr;
     ggml_tensor           * adapter_eps = nullptr; // [1] F32, 1e-6f
 
+    // alias headers (no_alloc) for pass-1 host-resident MoE expert tensors so
+    // ggml_backend_sched does not keep all 12 layers' host->GPU copies live
+    // across the pass 0 -> pass 1 boundary
+    ggml_context          * virt_moe_ctx = nullptr;
+
     struct graph : public llama_model_qwen4exp::graph {
         graph(const llm_graph_params & params);
 

@@ -1736,12 +1736,64 @@ void llama_model_qwen4exp_loop::load_arch_tensors(llama_model_loader & ml) {
 }
 
 void llama_model_qwen4exp_loop::post_arch_tensors(llama_model_loader &) {
-    for (int il = n_phys + n_mtp; il < (int) hparams.n_layer_all; ++il) {
+    const int virt_start = n_phys + n_mtp;
+    const int n_virt = (int) hparams.n_layer_all - virt_start;
+
+    for (int il = virt_start; il < (int) hparams.n_layer_all; ++il) {
         layers[il] = layers[layer_phys(il)];
+    }
+
+    if (n_virt <= 0) {
+        return;
+    }
+
+    // Create independent no_alloc ggml_tensor headers for host-resident MoE
+    // expert weights on virtual pass-1 layers. They point to the exact same
+    // host buffer & data (0 extra RAM), but break cross-pass leaf liveness in
+    // ggml_backend_sched (avoiding 12 x ~408 MiB simultaneous CUDA compute
+    // copies during prefill) and give pass 1 its own llama_moe_cache bindings.
+    ggml_init_params alias_params = {
+        /*.mem_size   =*/ (size_t) n_virt * 4u * ggml_tensor_overhead(),
+        /*.mem_buffer =*/ nullptr,
+        /*.no_alloc   =*/ true,
+    };
+    virt_moe_ctx = ggml_init(alias_params);
+    if (!virt_moe_ctx) {
+        throw std::runtime_error("failed to init virtual MoE alias context");
+    }
+
+    auto alias_host_expert = [&](ggml_tensor *& w) {
+        if (w == nullptr || w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer)) {
+            return;
+        }
+        ggml_tensor * orig = w;
+        ggml_tensor * alias = ggml_dup_tensor(virt_moe_ctx, orig);
+        alias->buffer = orig->buffer;
+        alias->data   = orig->data;
+        alias->flags  = orig->flags;
+        ggml_format_name(alias, "%s.p1", orig->name);
+
+        if (auto it = w_scales.scale.find(orig); it != w_scales.scale.end()) {
+            w_scales.scale[alias] = it->second;
+        }
+        if (auto it = w_scales.input_scale.find(orig); it != w_scales.input_scale.end()) {
+            w_scales.input_scale[alias] = it->second;
+        }
+        w = alias;
+    };
+
+    for (int il = virt_start; il < (int) hparams.n_layer_all; ++il) {
+        alias_host_expert(layers[il].ffn_gate_exps);
+        alias_host_expert(layers[il].ffn_up_exps);
+        alias_host_expert(layers[il].ffn_down_exps);
+        alias_host_expert(layers[il].ffn_gate_up_exps);
     }
 }
 
 llama_model_qwen4exp_loop::~llama_model_qwen4exp_loop() {
+    if (virt_moe_ctx) {
+        ggml_free(virt_moe_ctx);
+    }
     if (adapter_buf) {
         ggml_backend_buffer_free(adapter_buf);
     }

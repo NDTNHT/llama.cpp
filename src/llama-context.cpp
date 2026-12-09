@@ -294,15 +294,17 @@ llama_context::llama_context(
                         cd_alpha = std::strtof(env_cd, nullptr);
                     }
                     st->step++;
-                    LLAMA_LOG_INFO("[LOOP_LOG] step=%llu n_tok=%lld passes=2 core=[16..27] cd_alpha=%.2f | cos(p0_in,p1_in)=%.6f rel_in=%.4f | cos(p0_out,p1_out)=%.6f rel_out=%.4f | rms=(p0_in=%.3f p0_out=%.3f p1_in=%.3f p1_out=%.3f)\n",
+                    std::fprintf(stderr, "[LOOP_LOG] step=%llu n_tok=%lld passes=2 core=[16..27] cd_alpha=%.2f | cos(p0_in,p1_in)=%.6f rel_in=%.4f | cos(p0_out,p1_out)=%.6f rel_out=%.4f | rms=(p0_in=%.3f p0_out=%.3f p1_in=%.3f p1_out=%.3f)\n",
                             (unsigned long long) st->step, (long long) t->ne[2], cd_alpha,
                             cos_in, rel_in, cos_out, rel_out,
                             rms_of(st->p0_in), rms_of(st->p0_out), rms_of(st->p1_in), rms_of(st->p1_out));
+                    std::fflush(stderr);
                 }
                 return true;
             };
             cparams.cb_eval_user_data = &g_loop_log;
-            LLAMA_LOG_INFO("%s: LLAMA_LOOP_LOG enabled for qwen4exp_loop (passes=2, core=[16..27])\n", __func__);
+            std::fprintf(stderr, "[LOOP_LOG] enabled for qwen4exp_loop (passes=2, core=[16..27])\n");
+            std::fflush(stderr);
         }
     }
 

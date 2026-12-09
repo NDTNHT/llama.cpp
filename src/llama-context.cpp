@@ -289,9 +289,13 @@ llama_context::llama_context(
                     double cos_in = 0.0, rel_in = 0.0, cos_out = 0.0, rel_out = 0.0;
                     stats(st->p0_in,  st->p1_in,  cos_in,  rel_in);
                     stats(st->p0_out, st->p1_out, cos_out, rel_out);
+                    float cd_alpha = 0.5f;
+                    if (const char * env_cd = getenv("LLAMA_LOOP_CD_ALPHA"); env_cd != nullptr && env_cd[0] != '\0') {
+                        cd_alpha = std::strtof(env_cd, nullptr);
+                    }
                     st->step++;
-                    LLAMA_LOG_INFO("[LOOP_LOG] step=%llu n_tok=%lld passes=2 core=[16..27] | cos(p0_in,p1_in)=%.6f rel_in=%.4f | cos(p0_out,p1_out)=%.6f rel_out=%.4f | rms=(p0_in=%.3f p0_out=%.3f p1_in=%.3f p1_out=%.3f)\n",
-                            (unsigned long long) st->step, (long long) t->ne[2],
+                    LLAMA_LOG_INFO("[LOOP_LOG] step=%llu n_tok=%lld passes=2 core=[16..27] cd_alpha=%.2f | cos(p0_in,p1_in)=%.6f rel_in=%.4f | cos(p0_out,p1_out)=%.6f rel_out=%.4f | rms=(p0_in=%.3f p0_out=%.3f p1_in=%.3f p1_out=%.3f)\n",
+                            (unsigned long long) st->step, (long long) t->ne[2], cd_alpha,
                             cos_in, rel_in, cos_out, rel_out,
                             rms_of(st->p0_in), rms_of(st->p0_out), rms_of(st->p1_in), rms_of(st->p1_out));
                 }

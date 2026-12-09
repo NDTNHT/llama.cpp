@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cstdlib>
 
 // bad metadata must be catchable: GGML_ASSERT aborts the whole process
 static void qwen4exp_require_nonzero(const llama_model_loader & ml, llm_kv kid, uint32_t value) {
@@ -1940,6 +1941,18 @@ llama_model_qwen4exp_loop::graph::graph(const llm_graph_params & params) :
         }
     }
     cb(res_hc, "loop_p1_out", end - 1);
+
+    // LoopCD-Hidden: h_cd = h_final + alpha * (h_final - h_first)
+    // Default alpha = 0.5f when looped adapter is active; override via LLAMA_LOOP_CD_ALPHA (0 = off).
+    float cd_alpha = 0.5f;
+    if (const char * env_cd = std::getenv("LLAMA_LOOP_CD_ALPHA"); env_cd != nullptr && env_cd[0] != '\0') {
+        cd_alpha = std::strtof(env_cd, nullptr);
+    }
+    if (cd_alpha != 0.0f && pass0_hidden.count(end - 1)) {
+        ggml_tensor * cd_delta = ggml_sub(ctx0, res_hc, pass0_hidden[end - 1]);
+        res_hc = ggml_add(ctx0, res_hc, ggml_scale(ctx0, cd_delta, cd_alpha));
+        cb(res_hc, "loop_cd_out", end - 1);
+    }
 
     // ============================================================
     // Coda: L_{end}..L_{n_phys-1}

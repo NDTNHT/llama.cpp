@@ -1092,6 +1092,9 @@ struct llama_model {
     // optional, runs after the scale pass
     virtual void post_arch_tensors(llama_model_loader &) {}
 
+    // optional, runs after all tensor buffers and data pointers are populated
+    virtual void post_load_tensors() {}
+
 protected:
     llama_model_params params;
 

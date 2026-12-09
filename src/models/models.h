@@ -3288,6 +3288,7 @@ struct llama_model_qwen4exp_loop : public llama_model_qwen4exp {
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
     void post_arch_tensors(llama_model_loader & ml) override;
+    void post_load_tensors() override;
     ~llama_model_qwen4exp_loop() override;
 
     int  n_layer_phys() const override { return n_phys; }

@@ -1737,21 +1737,24 @@ void llama_model_qwen4exp_loop::load_arch_tensors(llama_model_loader & ml) {
 
 void llama_model_qwen4exp_loop::post_arch_tensors(llama_model_loader &) {
     const int virt_start = n_phys + n_mtp;
-    const int n_virt = (int) hparams.n_layer_all - virt_start;
-
     for (int il = virt_start; il < (int) hparams.n_layer_all; ++il) {
         layers[il] = layers[layer_phys(il)];
     }
+}
 
+void llama_model_qwen4exp_loop::post_load_tensors() {
+    const int virt_start = n_phys + n_mtp;
+    const int n_virt = (int) hparams.n_layer_all - virt_start;
     if (n_virt <= 0) {
         return;
     }
 
     // Create independent no_alloc ggml_tensor headers for host-resident MoE
-    // expert weights on virtual pass-1 layers. They point to the exact same
-    // host buffer & data (0 extra RAM), but break cross-pass leaf liveness in
-    // ggml_backend_sched (avoiding 12 x ~408 MiB simultaneous CUDA compute
-    // copies during prefill) and give pass 1 its own llama_moe_cache bindings.
+    // expert weights on virtual pass-1 layers (now that buffers & data pointers
+    // are populated). They point to the exact same host buffer & data (0 extra
+    // RAM), but break cross-pass leaf liveness in ggml_backend_sched (avoiding
+    // 12 x ~408 MiB simultaneous CUDA compute copies during prefill) and give
+    // pass 1 its own llama_moe_cache bindings.
     ggml_init_params alias_params = {
         /*.mem_size   =*/ (size_t) n_virt * 4u * ggml_tensor_overhead(),
         /*.mem_buffer =*/ nullptr,
@@ -1762,6 +1765,7 @@ void llama_model_qwen4exp_loop::post_arch_tensors(llama_model_loader &) {
         throw std::runtime_error("failed to init virtual MoE alias context");
     }
 
+    int n_aliased = 0;
     auto alias_host_expert = [&](ggml_tensor *& w) {
         if (w == nullptr || w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer)) {
             return;
@@ -1780,6 +1784,7 @@ void llama_model_qwen4exp_loop::post_arch_tensors(llama_model_loader &) {
             w_scales.input_scale[alias] = it->second;
         }
         w = alias;
+        ++n_aliased;
     };
 
     for (int il = virt_start; il < (int) hparams.n_layer_all; ++il) {
@@ -1788,6 +1793,8 @@ void llama_model_qwen4exp_loop::post_arch_tensors(llama_model_loader &) {
         alias_host_expert(layers[il].ffn_down_exps);
         alias_host_expert(layers[il].ffn_gate_up_exps);
     }
+
+    LLAMA_LOG_INFO("%s: aliased %d pass-1 host MoE expert tensors\n", __func__, n_aliased);
 }
 
 llama_model_qwen4exp_loop::~llama_model_qwen4exp_loop() {

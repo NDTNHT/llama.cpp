@@ -1,6 +1,8 @@
 name: build-looped-dll-fast
 
 on:
+  push:
+    branches: [qwen4-looped-v21]
   workflow_dispatch:
 
 permissions:

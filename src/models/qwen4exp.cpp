@@ -1902,6 +1902,7 @@ llama_model_qwen4exp_loop::graph::graph(const llm_graph_params & params) :
 
     // Save the prelude output for the pass 0 -> pass 1 transition
     ggml_tensor * h_anchor = res_hc;
+    cb(h_anchor, "loop_p0_in", start);
 
     // ============================================================
     // Pass 0: L_{start}..L_{end-1}
@@ -1915,11 +1916,13 @@ llama_model_qwen4exp_loop::graph::graph(const llm_graph_params & params) :
             pass0_hidden[il] = res_hc;
         }
     }
+    cb(res_hc, "loop_p0_out", end - 1);
 
     // ============================================================
     // LoopedAdapterV2 transition: pass 0 -> pass 1
     // ============================================================
     res_hc = build_loop_adapter_transition(h_anchor, res_hc, 1);
+    cb(res_hc, "loop_p1_in", start);
 
     // ============================================================
     // Pass 1: virtual cache slots for L_{start}..L_{end-1}
@@ -1936,6 +1939,7 @@ llama_model_qwen4exp_loop::graph::graph(const llm_graph_params & params) :
             res_hc = build_hc_cross_pass_mixer(res_hc, pass0_hidden[phys], phys);
         }
     }
+    cb(res_hc, "loop_p1_out", end - 1);
 
     // ============================================================
     // Coda: L_{end}..L_{n_phys-1}

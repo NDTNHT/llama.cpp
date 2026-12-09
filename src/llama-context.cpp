@@ -232,6 +232,76 @@ llama_context::llama_context(
     cparams.cb_eval           = params.cb_eval;
     cparams.cb_eval_user_data = params.cb_eval_user_data;
 
+    if (cparams.cb_eval == nullptr && model.arch == LLM_ARCH_QWEN4EXP_LOOP) {
+        const char * env_loop_log = getenv("LLAMA_LOOP_LOG");
+        if (env_loop_log != nullptr && env_loop_log[0] != '\0' && std::strcmp(env_loop_log, "0") != 0) {
+            struct llama_loop_log_state {
+                uint64_t step = 0;
+                std::vector<float> p0_in;
+                std::vector<float> p0_out;
+                std::vector<float> p1_in;
+                std::vector<float> p1_out;
+            };
+            static llama_loop_log_state g_loop_log;
+            g_loop_log.step = 0;
+
+            cparams.cb_eval = [](struct ggml_tensor * t, bool ask, void * user_data) -> bool {
+                const bool is_p0_in  = std::strcmp(t->name, "loop_p0_in-16")  == 0;
+                const bool is_p0_out = std::strcmp(t->name, "loop_p0_out-27") == 0;
+                const bool is_p1_in  = std::strcmp(t->name, "loop_p1_in-16")  == 0;
+                const bool is_p1_out = std::strcmp(t->name, "loop_p1_out-27") == 0;
+                if (!is_p0_in && !is_p0_out && !is_p1_in && !is_p1_out) {
+                    return false;
+                }
+                if (ask) {
+                    return true;
+                }
+                if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t) || t->ne[2] <= 0) {
+                    return true;
+                }
+                auto * st = static_cast<llama_loop_log_state *>(user_data);
+                const size_t n_el = (size_t) t->ne[0] * (size_t) t->ne[1];
+                const size_t offs = (size_t) (t->ne[2] - 1) * t->nb[2];
+                auto read_last = [&](std::vector<float> & dst) {
+                    dst.resize(n_el);
+                    ggml_backend_tensor_get(t, dst.data(), offs, n_el * sizeof(float));
+                };
+                if (is_p0_in)  { read_last(st->p0_in);  return true; }
+                if (is_p0_out) { read_last(st->p0_out); return true; }
+                if (is_p1_in)  { read_last(st->p1_in);  return true; }
+                if (is_p1_out) {
+                    read_last(st->p1_out);
+                    auto stats = [](const std::vector<float> & a, const std::vector<float> & b, double & cos_sim, double & rel_diff) {
+                        double dot = 0.0, na = 0.0, nb = 0.0, nd = 0.0;
+                        const size_t n = std::min(a.size(), b.size());
+                        for (size_t i = 0; i < n; ++i) {
+                            const double x = a[i], y = b[i], d = y - x;
+                            dot += x * y; na += x * x; nb += y * y; nd += d * d;
+                        }
+                        cos_sim  = (na > 0.0 && nb > 0.0) ? dot / std::sqrt(na * nb) : 0.0;
+                        rel_diff = (na > 0.0) ? std::sqrt(nd / na) : 0.0;
+                    };
+                    auto rms_of = [](const std::vector<float> & v) -> double {
+                        double s = 0.0;
+                        for (float x : v) { s += (double) x * (double) x; }
+                        return v.empty() ? 0.0 : std::sqrt(s / (double) v.size());
+                    };
+                    double cos_in = 0.0, rel_in = 0.0, cos_out = 0.0, rel_out = 0.0;
+                    stats(st->p0_in,  st->p1_in,  cos_in,  rel_in);
+                    stats(st->p0_out, st->p1_out, cos_out, rel_out);
+                    st->step++;
+                    LLAMA_LOG_INFO("[LOOP_LOG] step=%llu n_tok=%lld passes=2 core=[16..27] | cos(p0_in,p1_in)=%.6f rel_in=%.4f | cos(p0_out,p1_out)=%.6f rel_out=%.4f | rms=(p0_in=%.3f p0_out=%.3f p1_in=%.3f p1_out=%.3f)\n",
+                            (unsigned long long) st->step, (long long) t->ne[2],
+                            cos_in, rel_in, cos_out, rel_out,
+                            rms_of(st->p0_in), rms_of(st->p0_out), rms_of(st->p1_in), rms_of(st->p1_out));
+                }
+                return true;
+            };
+            cparams.cb_eval_user_data = &g_loop_log;
+            LLAMA_LOG_INFO("%s: LLAMA_LOOP_LOG enabled for qwen4exp_loop (passes=2, core=[16..27])\n", __func__);
+        }
+    }
+
     cparams.ctx_other = nullptr;
 
     // TODO: more generic

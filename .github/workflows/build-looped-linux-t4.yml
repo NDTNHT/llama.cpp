@@ -1,0 +1,48 @@
+name: build-looped-linux-t4
+
+on:
+  push:
+    branches: [qwen4-looped-v21]
+    paths: ['.github/workflows/build-looped-linux-t4.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-t4:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.6.2-devel-ubuntu24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y cmake build-essential ninja-build libgomp1 git libssl-dev gh
+
+      - name: Build llama-server (sm_75 static)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES=75-real \
+            -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CUDA=ON \
+            -DGGML_CUDA_CCCL_VERSION=v3.4.3 \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build build --target llama-server -j$(nproc)
+
+      - name: Package and upload to v21-adapter release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tar -czf llama-server-linux-t4.tar.gz -C build/bin llama-server
+          gh release upload v21-adapter llama-server-linux-t4.tar.gz --clobber

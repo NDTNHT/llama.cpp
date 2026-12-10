@@ -2,7 +2,7 @@ name: build-looped-win-cuda135
 
 on:
   push:
-    branches: [qwen4-looped-v21]
+    branches: [qwen4-looped-v21, qwen4-looped-rapid-v30]
   workflow_dispatch:
 
 permissions:

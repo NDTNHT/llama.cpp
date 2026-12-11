@@ -634,8 +634,10 @@ static ggml_tensor * qwen4exp_loop_syndrome(ggml_context * ctx, ggml_tensor * x)
     ggml_tensor * u = ggml_div(ctx, x, ggml_scale_bias(ctx, norm, 1.0f, 1e-8f));
     ggml_tensor * u_perm = ggml_cont(ctx, ggml_permute(ctx, u, 1, 0, 2, 3)); // [hc, n_embd, nt]
     ggml_tensor * s_vec = ggml_sum_rows(ctx, u_perm); // [1, n_embd, nt]
-    ggml_tensor * norm2 = ggml_sum_rows(ctx, ggml_sqr(ctx, s_vec)); // [1, 1, nt]
-    return ggml_scale_bias(ctx, norm2, -1.0f / hc, hc);
+    ggml_tensor * s_2d = ggml_reshape_2d(ctx, ggml_cont(ctx, s_vec), s_vec->ne[1], s_vec->ne[2]); // [n_embd, nt]
+    ggml_tensor * norm2 = ggml_sum_rows(ctx, ggml_sqr(ctx, s_2d)); // [1, nt]
+    ggml_tensor * norm2_3d = ggml_reshape_3d(ctx, norm2, 1, 1, norm2->ne[1]); // [1, 1, nt]
+    return ggml_scale_bias(ctx, norm2_3d, -1.0f / hc, hc);
 }
 
 // 1 where syndrome <= tau, else 0, per token [1, 1, nt]
@@ -702,10 +704,12 @@ llama_model_qwen4exp::graph_loop::graph_loop(const llm_graph_params & params) : 
     ggml_build_forward_expand(gf, res_hc);
 
     // one decoder layer on cache slot il (weights of physical layer layer_phys(il))
+    // no inp_out_ids: build_layer_body would crop tokens on the last virtual slot
+    // (il == n_layer - 1), corrupting the token count mid-graph; the tail crop below handles it
     auto block = [&](ggml_tensor * x, int il) -> ggml_tensor * {
         return build_layer_body(x, il,
                 inp->get_recr(), inp->get_attn(), mctx_hyb, inp_kpool,
-                inp_pos, ple_emb, inp_out_ids);
+                inp_pos, ple_emb, nullptr);
     };
 
     auto layer_inp = [&](ggml_tensor * x, int il) {
@@ -797,6 +801,18 @@ llama_model_qwen4exp::graph_loop::graph_loop(const llm_graph_params & params) : 
         layer_inp(res_hc, il);
         res_hc = block(res_hc, il);
     }
+
+    // build_layer_body would crop on the last virtual slot (il == n_layer - 1),
+    // so the output-row crop is done here, after the last physical layer
+    if (crop_before_nextn(inp_out_ids)) {
+        res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
+        res_hc = ggml_get_rows(ctx0, res_hc, inp_out_ids);
+        res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, res_hc->ne[1]);
+    }
+
+    res->t_h_nextn = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
+    cb(res->t_h_nextn, "h_nextn", -1);
+    ggml_build_forward_expand(gf, res->t_h_nextn);
 
     if (crop_after_nextn(inp_out_ids)) {
         res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
